@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>特斯拉 Refresh Token 获取工具</title>
+    <title>获取特斯拉 Refresh Token</title>
     <style>
         body { font-family: -apple-system, sans-serif; max-width: 400px; margin: 20px auto; padding: 20px; }
         button { width: 100%; padding: 12px; background: #e74c3c; color: white; border: none; border-radius: 8px; font-size: 16px; margin: 10px 0; }
@@ -16,38 +16,39 @@
 <body>
     <h2>特斯拉 Refresh Token 获取工具</h2>
     <div id="step1" class="step active">
-        <p>此工具将安全地帮你获取 refresh_token，请点击下方按钮开始。</p>
-        <button onclick="startAuth()">开始授权</button>
+        <p>1. 点击下方按钮，跳转至特斯拉中国授权页面。</p>
+        <p>2. 登录并同意授权后，你会被重定向到 <code>auth.tesla.cn</code> 的一个空白页。</p>
+        <p>3. <b>请复制浏览器地址栏的完整网址</b>，然后回到本页面粘贴。</p>
+        <button onclick="startAuth()">去授权</button>
+        <br><br>
+        <label>粘贴回调网址（含 ?code=）：</label>
+        <input type="text" id="callbackUrl" placeholder="https://auth.tesla.cn/void/callback?code=...">
+        <button onclick="exchangeCode()">换取 Token</button>
     </div>
     <div id="step2" class="step">
-        <p>正在跳转至特斯拉中国授权页面，请登录你的账号并同意授权。</p>
-        <p>完成后你会被带回此页面，且地址栏会带有一个 <code>code=</code> 参数。</p>
+        <p>正在换取 token，请稍候...</p>
     </div>
     <div id="step3" class="step">
-        <p>检测到授权码，正在换取 token，请稍候...</p>
-    </div>
-    <div id="step4" class="step">
-        <p>✅ 成功获取！你的 refresh_token 如下（请妥善保管）：</p>
+        <p>✅ 成功获取！你的 refresh_token 如下：</p>
         <div id="result"></div>
-        <p>请复制上面的 refresh_token，然后回到 GitHub 设置里添加到 Secrets 中。</p>
+        <p>请复制上面的 refresh_token，然后到 tesla-report 仓库设置 Secrets。</p>
         <button onclick="copyToken()">一键复制</button>
     </div>
     <div id="error" class="step" style="color:red;"></div>
 
     <script>
         const CLIENT_ID = "ownerapi";
-        const REDIRECT_URI = window.location.origin + window.location.pathname; // 当前页面地址
+        const REDIRECT_URI = "https://auth.tesla.cn/void/callback";
         const AUTH_URL = "https://auth.tesla.cn/oauth2/v3/authorize";
         const TOKEN_URL = "https://auth.tesla.cn/oauth2/v3/token";
 
-        // 生成随机的 code_verifier 和 challenge
+        let codeVerifier = null;
+
         function generateVerifierAndChallenge() {
             const array = new Uint8Array(32);
             crypto.getRandomValues(array);
             const verifier = Array.from(array, b => b.toString(16).padStart(2, '0')).join('');
-            // 计算 SHA256 challenge
-            const encoder = new TextEncoder();
-            return crypto.subtle.digest('SHA-256', encoder.encode(verifier))
+            return crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
                 .then(hash => {
                     const base64 = btoa(String.fromCharCode(...new Uint8Array(hash)))
                         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -56,41 +57,38 @@
         }
 
         async function startAuth() {
-            document.getElementById('step1').classList.remove('active');
-            document.getElementById('step2').classList.add('active');
             const { verifier, challenge } = await generateVerifierAndChallenge();
-            // 保存 verifier 到 sessionStorage，回调时使用
-            sessionStorage.setItem('code_verifier', verifier);
+            codeVerifier = verifier;
+            sessionStorage.setItem('code_verifier', verifier); // 备用
             const params = new URLSearchParams({
                 response_type: 'code',
                 client_id: CLIENT_ID,
                 redirect_uri: REDIRECT_URI,
                 scope: 'openid offline_access vehicle_device_data vehicle_cmds vehicle_charging_cmds',
-                state: 'tesla_auth',
+                state: 'tesla',
                 code_challenge: challenge,
                 code_challenge_method: 'S256'
             });
-            window.location.href = AUTH_URL + '?' + params.toString();
+            window.open(AUTH_URL + '?' + params.toString(), '_blank');
         }
 
-        // 页面加载时检查是否有回调 code
-        window.onload = function () {
-            const urlParams = new URLSearchParams(window.location.search);
-            const code = urlParams.get('code');
-            if (code) {
-                document.getElementById('step1').classList.remove('active');
-                document.getElementById('step2').classList.remove('active');
-                document.getElementById('step3').classList.add('active');
-                const verifier = sessionStorage.getItem('code_verifier');
-                if (!verifier) {
-                    showError('找不到 code_verifier，可能是授权流程被中断，请重新开始。');
-                    return;
-                }
-                exchangeToken(code, verifier);
-            }
-        };
+        async function exchangeCode() {
+            const callbackUrl = document.getElementById('callbackUrl').value.trim();
+            if (!callbackUrl) return alert('请先粘贴回调网址！');
+            const url = new URL(callbackUrl);
+            const code = url.searchParams.get('code');
+            if (!code) return alert('网址中没有找到 code 参数，请检查是否完整复制。');
 
-        async function exchangeToken(code, verifier) {
+            document.getElementById('step1').classList.remove('active');
+            document.getElementById('step2').classList.add('active');
+            document.getElementById('error').classList.remove('active');
+
+            const verifier = codeVerifier || sessionStorage.getItem('code_verifier');
+            if (!verifier) {
+                showError('找不到 code_verifier，请刷新页面重试整个流程。');
+                return;
+            }
+
             const body = new URLSearchParams({
                 grant_type: 'authorization_code',
                 client_id: CLIENT_ID,
@@ -110,14 +108,10 @@
                     return;
                 }
                 const data = await response.json();
-                document.getElementById('step3').classList.remove('active');
-                document.getElementById('step4').classList.add('active');
+                document.getElementById('step2').classList.remove('active');
+                document.getElementById('step3').classList.add('active');
                 document.getElementById('result').textContent = data.refresh_token;
                 window.refreshToken = data.refresh_token;
-                // 清除地址栏中的 code 参数，避免重复执行
-                if (window.history.replaceState) {
-                    window.history.replaceState({}, document.title, REDIRECT_URI);
-                }
             } catch (e) {
                 showError('网络错误：' + e.message);
             }
@@ -127,11 +121,13 @@
             const el = document.getElementById('error');
             el.textContent = '❌ ' + msg;
             el.classList.add('active');
+            document.getElementById('step2').classList.remove('active');
+            document.getElementById('step1').classList.add('active');
         }
 
         function copyToken() {
             if (window.refreshToken) {
-                navigator.clipboard.writeText(window.refreshToken).then(() => alert('已复制'));
+                navigator.clipboard.writeText(window.refreshToken).then(() => alert('已复制！'));
             }
         }
     </script>
